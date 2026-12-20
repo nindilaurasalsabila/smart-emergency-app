@@ -1,525 +1,556 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  View,
+  Text,
+  StyleSheet,
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
-  ListRenderItem,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
 } from 'react-native';
+
 import MapView, { Marker, Region } from 'react-native-maps';
-import { calculateHaversineDistance, Coordinates } from '../haversine';
-import {
-  EmergencyFacility,
-  IgdStatus,
-  PRIMARY_EMERGENCY_HOSPITAL,
-} from '../emergencyHospitals';
-import {
-  FacilityFilter,
-  useHospitalSearchPipeline,
-} from '../hooks/useHospitalSearchPipeline';
-import {
-  RealtimeConnectionState,
-  useRealtimeIgdStream,
-} from '../hooks/useRealtimeIgdStream';
-import { HospitalCard } from './HospitalCard';
-import { MapSkeletonLoader } from './MapSkeletonLoader';
-import { OfflineBanner } from './OfflineBanner';
+import * as Location from 'expo-location';
 
-const FILTER_OPTIONS: FacilityFilter[] = ['Semua', 'RS', 'Klinik'];
+import {
+  calculateHaversineDistance,
+  formatDistance,
+} from '../haversine';
 
-const CONNECTION_LABELS: Record<RealtimeConnectionState, string> = {
-  websocket: 'WebSocket Live',
-  'realtime-stream': 'Real-Time Stream',
-  'paused-background': 'Dijeda (Background)',
-  'offline-fallback': 'Offline Cache',
-};
+import type { Hospital } from '../data/hospitals';
 
-interface EnrichedFacility {
-  facility: EmergencyFacility;
-  liveStatus: IgdStatus;
-  distanceKm: number | null;
+interface LocatedHospital extends Hospital {
+  latitude: number;
+  longitude: number;
 }
 
-interface FacilityMarkerProps {
-  facility: EmergencyFacility;
-  liveStatus: IgdStatus;
-  isPrimary: boolean;
-  onPress: (facility: EmergencyFacility) => void;
+interface HospitalWithDistance extends LocatedHospital {
+  distance: number;
 }
-
-/**
- * 16-Millisecond Mandate: Marker memoized agar tidak re-render saat state lain berubah.
- */
-const FacilityMarker = React.memo(
-  ({ facility, liveStatus, isPrimary, onPress }: FacilityMarkerProps) => {
-    const handlePress = useCallback(() => {
-      onPress(facility);
-    }, [facility, onPress]);
-
-    return (
-      <Marker
-        coordinate={{
-          latitude: facility.latitude,
-          longitude: facility.longitude,
-        }}
-        title={facility.name}
-        description={`IGD: ${liveStatus} • ${facility.address}`}
-        pinColor={isPrimary ? '#1976D2' : '#0F766E'}
-        onPress={handlePress}
-      />
-    );
-  }
-);
 
 interface EmergencyMapViewProps {
-  location: Coordinates | null;
-  errorMsg: string | null;
-  isLocLoading: boolean;
-  isOffline: boolean;
-  isMedicalSaved: boolean;
-  onRetryLocation: () => void;
+  location: Location.LocationObject | null;
+  hospitals: Hospital[];
+  loading?: boolean;
 }
 
-export const EmergencyMapView = React.memo(
-  ({
-    location,
-    errorMsg,
-    isLocLoading,
-    isOffline,
-    isMedicalSaved,
-    onRetryLocation,
-  }: EmergencyMapViewProps) => {
-    const { width, height } = useWindowDimensions();
-    const isLandscape = width > height;
+export default function EmergencyMapView({
+  location,
+  hospitals,
+  loading = false,
+}: EmergencyMapViewProps) {
+  const mapRef = useRef<MapView | null>(null);
+  const hasFittedMap = useRef(false);
 
-    const mapRef = useRef<MapView | null>(null);
-    const [selectedFacility, setSelectedFacility] = useState<EmergencyFacility>(
-      PRIMARY_EMERGENCY_HOSPITAL
-    );
+  const [locatedHospitals, setLocatedHospitals] = useState<
+    LocatedHospital[]
+  >([]);
 
-    // Pertemuan 11: RxJS Search/Filter Pipeline & Real-Time IGD Status Stream
-    const {
-      searchQuery,
-      selectedFilter,
-      results,
-      isSearching,
-      isFromCache,
-      searchError,
-      handleSearchChange,
-      handleFilterChange,
-    } = useHospitalSearchPipeline(isOffline);
+  const [failedHospitals, setFailedHospitals] = useState<
+    Hospital[]
+  >([]);
 
-    const {
-      statusMap: liveStatusMap,
-      connectionState,
-      lastUpdatedAt,
-      backgroundPauseCount,
-    } = useRealtimeIgdStream(isOffline);
+  const [isGeocoding, setIsGeocoding] = useState(false);
+  const [processedCount, setProcessedCount] = useState(0);
 
-    // 16-Millisecond Mandate: Memoized initialRegion (fallback ke RS UMM jika GPS gagal)
-    const initialRegion = useMemo<Region>(
-      () => ({
-        latitude: location?.latitude ?? PRIMARY_EMERGENCY_HOSPITAL.latitude,
-        longitude: location?.longitude ?? PRIMARY_EMERGENCY_HOSPITAL.longitude,
-        latitudeDelta: 0.025,
-        longitudeDelta: 0.025,
-      }),
-      [location?.latitude, location?.longitude]
-    );
+  // Mengubah alamat rumah sakit menjadi koordinat.
+  useEffect(() => {
+    let cancelled = false;
 
-    // 16-Millisecond Mandate: Hitung jarak Haversine & gabungkan status IGD real-time
-    const enrichedFacilities = useMemo<EnrichedFacility[]>(() => {
-      return results.map((facility) => ({
-        facility,
-        liveStatus: liveStatusMap[facility.id] ?? facility.igdStatus,
-        distanceKm: location
-          ? calculateHaversineDistance(location, facility)
-          : null,
-      }));
-    }, [results, liveStatusMap, location]);
+    async function findHospitalCoordinates() {
+      setIsGeocoding(true);
+      setLocatedHospitals([]);
+      setFailedHospitals([]);
+      setProcessedCount(0);
+      hasFittedMap.current = false;
 
-    const selectedDistance = useMemo(() => {
-      if (!location) return null;
-      return calculateHaversineDistance(location, selectedFacility);
-    }, [location, selectedFacility]);
+      const successfulResults: LocatedHospital[] = [];
+      const failures: Hospital[] = [];
 
-    const handleSelectFacility = useCallback((facility: EmergencyFacility) => {
-      setSelectedFacility(facility);
-      mapRef.current?.animateToRegion(
-        {
-          latitude: facility.latitude,
-          longitude: facility.longitude,
-          latitudeDelta: 0.012,
-          longitudeDelta: 0.012,
-        },
-        550
-      );
-    }, []);
+      for (let index = 0; index < hospitals.length; index += 1) {
+        if (cancelled) return;
 
-    const handleCenterOnUser = useCallback(() => {
-      const target = location ?? PRIMARY_EMERGENCY_HOSPITAL;
-      mapRef.current?.animateToRegion(
-        {
-          latitude: target.latitude,
-          longitude: target.longitude,
-          latitudeDelta: 0.018,
-          longitudeDelta: 0.018,
-        },
-        550
-      );
-    }, [location]);
+        const hospital = hospitals[index];
 
-    const keyExtractor = useCallback(
-      (item: EnrichedFacility) => item.facility.id,
-      []
-    );
+        try {
+          const results = await Location.geocodeAsync(
+            hospital.address
+          );
 
-    const renderFacilityItem = useCallback<ListRenderItem<EnrichedFacility>>(
-      ({ item }) => (
-        <HospitalCard
-          facility={item.facility}
-          liveStatus={item.liveStatus}
-          distanceKm={item.distanceKm}
-          isSelected={selectedFacility.id === item.facility.id}
-          onSelect={handleSelectFacility}
-        />
-      ),
-      [selectedFacility.id, handleSelectFacility]
-    );
+          const result = results[0];
 
-    // Pertemuan 12 & Audit Check 2: Skeleton UI saat menunggu lock GPS awal
-    if (isLocLoading && !errorMsg) {
-      return <MapSkeletonLoader isLandscape={isLandscape} />;
+          if (
+            result &&
+            Number.isFinite(result.latitude) &&
+            Number.isFinite(result.longitude) &&
+            result.latitude >= -90 &&
+            result.latitude <= 90 &&
+            result.longitude >= -180 &&
+            result.longitude <= 180
+          ) {
+            successfulResults.push({
+              ...hospital,
+              latitude: result.latitude,
+              longitude: result.longitude,
+            });
+          } else {
+            failures.push(hospital);
+          }
+        } catch (error) {
+          console.warn(
+            `Gagal mencari koordinat ${hospital.name}:`,
+            error
+          );
+
+          failures.push(hospital);
+        }
+
+        if (cancelled) return;
+
+        setProcessedCount(index + 1);
+        setLocatedHospitals([...successfulResults]);
+        setFailedHospitals([...failures]);
+
+        // Jeda antarpermintaan geocoding.
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 120);
+        });
+      }
+
+      if (!cancelled) {
+        setIsGeocoding(false);
+      }
     }
 
+    findHospitalCoordinates();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hospitals]);
+
+  // Menghitung jarak lurus menggunakan Haversine.
+  const sortedHospitals = useMemo<HospitalWithDistance[]>(() => {
+    if (!location) return [];
+
+    return locatedHospitals
+      .map((hospital) => {
+        const distance = calculateHaversineDistance(
+          {
+            latitude: location.coords.latitude,
+            longitude: location.coords.longitude,
+          },
+          {
+            latitude: hospital.latitude,
+            longitude: hospital.longitude,
+          }
+        );
+
+        return {
+          ...hospital,
+          distance,
+        };
+      })
+      .sort((a, b) => a.distance - b.distance);
+  }, [locatedHospitals, location]);
+
+  // Mengatur tampilan peta agar lokasi pengguna dan
+  // seluruh rumah sakit yang berhasil ditemukan terlihat.
+  useEffect(() => {
+    if (
+      !location ||
+      isGeocoding ||
+      hasFittedMap.current ||
+      !mapRef.current
+    ) {
+      return;
+    }
+
+    const coordinates = [
+      {
+        latitude: location.coords.latitude,
+        longitude: location.coords.longitude,
+      },
+      ...locatedHospitals.map((hospital) => ({
+        latitude: hospital.latitude,
+        longitude: hospital.longitude,
+      })),
+    ];
+
+    if (coordinates.length > 1) {
+      mapRef.current.fitToCoordinates(coordinates, {
+        edgePadding: {
+          top: 55,
+          right: 45,
+          bottom: 55,
+          left: 45,
+        },
+        animated: true,
+      });
+    }
+
+    hasFittedMap.current = true;
+  }, [location, locatedHospitals, isGeocoding]);
+
+  // Tampilan ketika aplikasi masih memuat.
+  if (loading) {
     return (
-      <KeyboardAvoidingView
-        style={styles.flex1}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <OfflineBanner isOffline={isOffline} isFromCache={isFromCache} />
-
-        {/* Architect's Audit Protocol Check 1: Explicit Error Handling + Retry */}
-        {errorMsg ? (
-          <View style={styles.errorBanner}>
-            <Text style={styles.errorText}>{errorMsg}</Text>
-            <Pressable style={styles.retryBtn} onPress={onRetryLocation}>
-              <Text style={styles.retryBtnText}>Coba Lagi</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        <View
-          style={[
-            styles.contentWrapper,
-            isLandscape ? styles.rowLayout : styles.columnLayout,
-          ]}
-        >
-          {/* Panel Peta Darurat */}
-          <View
-            style={
-              isLandscape ? styles.mapPaneLandscape : styles.mapPanePortrait
-            }
-          >
-            <MapView
-              ref={mapRef}
-              style={styles.map}
-              initialRegion={initialRegion}
-              showsUserLocation={Boolean(location)}
-              showsMyLocationButton={true}
-            >
-              {location ? (
-                <Marker
-                  coordinate={location}
-                  title="Posisi Korban (Real-Time)"
-                  pinColor="#D32F2F"
-                />
-              ) : null}
-
-              {enrichedFacilities.map(({ facility, liveStatus }) => (
-                <FacilityMarker
-                  key={facility.id}
-                  facility={facility}
-                  liveStatus={liveStatus}
-                  isPrimary={facility.id === PRIMARY_EMERGENCY_HOSPITAL.id}
-                  onPress={handleSelectFacility}
-                />
-              ))}
-            </MapView>
-
-            {/* Ringkasan RS Terpilih + Tombol Pusatkan */}
-            <View style={styles.floatingCard}>
-              <View style={styles.floatingHeader}>
-                <Text style={styles.floatingTitle} numberOfLines={1}>
-                  🚨 {selectedFacility.name}
-                </Text>
-                <Pressable
-                  style={styles.centerBtn}
-                  onPress={handleCenterOnUser}
-                >
-                  <Text style={styles.centerBtnText}>Pusatkan</Text>
-                </Pressable>
-              </View>
-              <Text style={styles.distanceText}>
-                📏 Jarak (Haversine):{' '}
-                {selectedDistance !== null
-                  ? `${selectedDistance} KM`
-                  : 'GPS belum tersedia'}
-              </Text>
-              {isMedicalSaved ? (
-                <Text style={styles.secureBadge}>
-                  🛡️ Rekam Medis: Terproteksi di SecureStore
-                </Text>
-              ) : null}
-            </View>
-          </View>
-
-          {/* Panel Pencarian RxJS & Daftar RS */}
-          <View
-            style={[
-              styles.listPane,
-              isLandscape ? styles.listPaneLandscape : styles.listPanePortrait,
-            ]}
-          >
-            <View style={styles.searchBox}>
-              <TextInput
-                style={styles.searchInput}
-                value={searchQuery}
-                onChangeText={handleSearchChange}
-                placeholder="Cari IGD / RS terdekat (contoh: UMM, Unisma)..."
-                placeholderTextColor="#94A3B8"
-                returnKeyType="search"
-                clearButtonMode="while-editing"
-              />
-              {isSearching ? (
-                <ActivityIndicator size="small" color="#D32F2F" />
-              ) : null}
-            </View>
-
-            <View style={styles.filterMetaRow}>
-              <View style={styles.filterChips}>
-                {FILTER_OPTIONS.map((option) => (
-                  <Pressable
-                    key={option}
-                    style={[
-                      styles.filterChip,
-                      selectedFilter === option && styles.filterChipActive,
-                    ]}
-                    onPress={() => handleFilterChange(option)}
-                  >
-                    <Text
-                      style={[
-                        styles.filterChipText,
-                        selectedFilter === option && styles.filterChipTextActive,
-                      ]}
-                    >
-                      {option}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-              <Text style={styles.telemetryMeta} numberOfLines={1}>
-                ● {CONNECTION_LABELS[connectionState]}
-                {lastUpdatedAt ? ` • ${lastUpdatedAt}` : ''}
-                {backgroundPauseCount > 0 ? ` • BG:${backgroundPauseCount}` : ''}
-              </Text>
-            </View>
-
-            {searchError ? (
-              <Text style={styles.searchError}>{searchError}</Text>
-            ) : null}
-
-            <FlatList
-              data={enrichedFacilities}
-              keyExtractor={keyExtractor}
-              renderItem={renderFacilityItem}
-              keyboardShouldPersistTaps="handled"
-              initialNumToRender={4}
-              windowSize={5}
-              contentContainerStyle={styles.listContent}
-              ListEmptyComponent={
-                <Text style={styles.emptyText}>
-                  Tidak ada RS darurat yang cocok dengan "{searchQuery}".
-                </Text>
-              }
-            />
-          </View>
-        </View>
-      </KeyboardAvoidingView>
+      <View style={styles.emptyContainer}>
+        <ActivityIndicator size="large" color="#244C68" />
+        <Text style={styles.message}>
+          Memuat lokasi...
+        </Text>
+      </View>
     );
   }
-);
+
+  // Tampilan ketika izin atau lokasi GPS belum tersedia.
+  if (!location) {
+    return (
+      <View style={styles.emptyContainer}>
+        <Text style={styles.emptyTitle}>
+          Lokasi belum tersedia
+        </Text>
+
+        <Text style={styles.message}>
+          Aktifkan GPS terlebih dahulu untuk melihat lokasi
+          rumah sakit dan menghitung jaraknya.
+        </Text>
+      </View>
+    );
+  }
+
+  const initialRegion: Region = {
+    latitude: location.coords.latitude,
+    longitude: location.coords.longitude,
+    latitudeDelta: 0.5,
+    longitudeDelta: 0.5,
+  };
+
+  return (
+    <View style={styles.container}>
+      {/* PETA INTERAKTIF */}
+      <View style={styles.mapWrapper}>
+        <MapView
+          ref={mapRef}
+          style={styles.map}
+          initialRegion={initialRegion}
+          showsUserLocation
+          showsMyLocationButton
+        >
+          {/* Marker lokasi pengguna */}
+          <Marker
+            coordinate={{
+              latitude: location.coords.latitude,
+              longitude: location.coords.longitude,
+            }}
+            title="Lokasi saya"
+            description="Posisi perangkat saat ini"
+            pinColor="#2878B8"
+          />
+
+          {/* Marker rumah sakit */}
+          {locatedHospitals.map((hospital) => (
+            <Marker
+              key={hospital.id}
+              coordinate={{
+                latitude: hospital.latitude,
+                longitude: hospital.longitude,
+              }}
+              title={hospital.name}
+              description={`${hospital.address} • ${hospital.city}`}
+              pinColor="#D93636"
+            />
+          ))}
+        </MapView>
+      </View>
+
+      {/* STATUS PEMETAAN */}
+      <View style={styles.progressContainer}>
+        {isGeocoding ? (
+          <View style={styles.progressRow}>
+            <ActivityIndicator
+              size="small"
+              color="#244C68"
+            />
+
+            <Text style={styles.progressText}>
+              Mencari koordinat: {processedCount}/
+              {hospitals.length}
+            </Text>
+          </View>
+        ) : (
+          <Text style={styles.progressText}>
+            Pemetaan selesai: {locatedHospitals.length} dari{' '}
+            {hospitals.length} alamat ditemukan.
+          </Text>
+        )}
+
+        {!isGeocoding && failedHospitals.length > 0 ? (
+          <View style={styles.failedContainer}>
+            <Text style={styles.warningTitle}>
+              {failedHospitals.length} alamat belum berhasil
+              ditemukan:
+            </Text>
+
+            {failedHospitals.map((hospital) => (
+              <Text
+                key={hospital.id}
+                style={styles.warningText}
+              >
+                • {hospital.name} ({hospital.city})
+              </Text>
+            ))}
+
+            <Text style={styles.warningNote}>
+              Alamat tersebut perlu diperiksa kembali.
+              Jangan menganggap lokasinya sudah terverifikasi.
+            </Text>
+          </View>
+        ) : null}
+      </View>
+
+      {/* DAFTAR RUMAH SAKIT */}
+      <View style={styles.listContainer}>
+        <View style={styles.listHeader}>
+          <Text style={styles.listTitle}>
+            Daftar rumah sakit
+          </Text>
+
+          <Text style={styles.totalText}>
+            {locatedHospitals.length} lokasi
+          </Text>
+        </View>
+
+        {isGeocoding && locatedHospitals.length === 0 ? (
+          <View style={styles.loadingList}>
+            <ActivityIndicator color="#244C68" />
+
+            <Text style={styles.message}>
+              Sedang mencari koordinat rumah sakit...
+            </Text>
+          </View>
+        ) : sortedHospitals.length === 0 ? (
+          <Text style={styles.message}>
+            Belum ada koordinat rumah sakit yang berhasil
+            ditemukan.
+          </Text>
+        ) : (
+          <FlatList
+            data={sortedHospitals}
+            keyExtractor={(item) => item.id}
+            scrollEnabled={false}
+            renderItem={({ item, index }) => (
+              <View style={styles.hospitalRow}>
+                <View style={styles.numberContainer}>
+                  <Text style={styles.numberText}>
+                    {index + 1}
+                  </Text>
+                </View>
+
+                <View style={styles.hospitalInfo}>
+                  <Text style={styles.hospitalName}>
+                    {item.name}
+                  </Text>
+
+                  <Text style={styles.cityText}>
+                    {item.city}
+                  </Text>
+
+                  <Text style={styles.address}>
+                    {item.address}
+                  </Text>
+
+                  {index === 0 ? (
+                    <Text style={styles.nearestLabel}>
+                      TERDEKAT BERDASARKAN JARAK GARIS LURUS
+                    </Text>
+                  ) : null}
+                </View>
+
+                <Text style={styles.distance}>
+                  {formatDistance(item.distance)}
+                </Text>
+              </View>
+            )}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
 
 const styles = StyleSheet.create({
-  flex1: { flex: 1 },
-  contentWrapper: { flex: 1 },
-  columnLayout: { flexDirection: 'column' },
-  rowLayout: { flexDirection: 'row' },
-  mapPanePortrait: { flex: 1.15, position: 'relative' },
-  mapPaneLandscape: { flex: 1.25, position: 'relative' },
-  map: { flex: 1 },
-  floatingCard: {
-    position: 'absolute',
-    bottom: 12,
-    left: 12,
-    right: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    borderRadius: 14,
-    padding: 12,
-    elevation: 5,
-    shadowColor: '#000',
-    shadowOpacity: 0.15,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-  },
-  floatingHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  floatingTitle: {
+  container: {
     flex: 1,
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#D32F2F',
-  },
-  centerBtn: {
-    backgroundColor: '#1976D2',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  centerBtnText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  distanceText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#1976D2',
-    marginTop: 4,
-  },
-  secureBadge: {
-    fontSize: 11,
-    color: '#2E7D32',
-    fontWeight: '700',
-    marginTop: 4,
-  },
-  listPane: {
-    backgroundColor: '#F8FAFC',
-    paddingHorizontal: 14,
-    paddingTop: 12,
-  },
-  listPanePortrait: {
-    flex: 1,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-  },
-  listPaneLandscape: {
-    flex: 1,
-    borderLeftWidth: 1,
-    borderLeftColor: '#E2E8F0',
-  },
-  searchBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
+  },
+
+  mapWrapper: {
+    height: 320,
     borderRadius: 10,
-    paddingHorizontal: 12,
-    marginBottom: 10,
+    overflow: 'hidden',
+    backgroundColor: '#EDF1F3',
   },
-  searchInput: {
-    flex: 1,
-    height: 42,
-    fontSize: 13,
-    color: '#0F172A',
+
+  map: {
+    width: '100%',
+    height: '100%',
   },
-  filterMetaRow: {
+
+  emptyContainer: {
+    height: 250,
+    backgroundColor: '#F7F9FA',
+    borderRadius: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+
+  emptyTitle: {
+    color: '#263640',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 7,
+  },
+
+  message: {
+    color: '#87939B',
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginTop: 7,
+  },
+
+  progressContainer: {
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EDF0F2',
+  },
+
+  progressRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 8,
+    gap: 9,
   },
-  filterChips: {
-    flexDirection: 'row',
-    gap: 6,
-  },
-  filterChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: '#E2E8F0',
-  },
-  filterChipActive: {
-    backgroundColor: '#D32F2F',
-  },
-  filterChipText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  filterChipTextActive: {
-    color: '#FFFFFF',
-  },
-  telemetryMeta: {
-    flex: 1,
-    textAlign: 'right',
-    fontSize: 10,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  searchError: {
+
+  progressText: {
+    color: '#52636E',
     fontSize: 12,
-    color: '#B45309',
-    marginBottom: 8,
   },
-  listContent: {
-    paddingBottom: 20,
-  },
-  emptyText: {
-    textAlign: 'center',
-    color: '#64748B',
-    marginTop: 20,
-    fontSize: 13,
-  },
-  errorBanner: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
-    borderWidth: 1,
-    marginHorizontal: 12,
+
+  failedContainer: {
     marginTop: 8,
     padding: 10,
-    borderRadius: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  errorText: {
-    flex: 1,
-    color: '#991B1B',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  retryBtn: {
-    backgroundColor: '#D32F2F',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    backgroundColor: '#FFF8F1',
     borderRadius: 8,
   },
-  retryBtnText: {
-    color: '#FFFFFF',
+
+  warningTitle: {
+    color: '#A85C18',
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 5,
+  },
+
+  warningText: {
+    color: '#A85C18',
+    fontSize: 11,
+    marginTop: 4,
+    lineHeight: 17,
+  },
+
+  warningNote: {
+    color: '#876B50',
+    fontSize: 10,
+    marginTop: 8,
+    lineHeight: 15,
+  },
+
+  listContainer: {
+    paddingTop: 19,
+  },
+
+  listHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 5,
+  },
+
+  listTitle: {
+    color: '#263640',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+
+  totalText: {
+    color: '#87939B',
+    fontSize: 11,
+  },
+
+  loadingList: {
+    paddingVertical: 25,
+    alignItems: 'center',
+  },
+
+  hospitalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EDF0F2',
+  },
+
+  numberContainer: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#EDF3F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 11,
+  },
+
+  numberText: {
+    color: '#244C68',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+
+  hospitalInfo: {
+    flex: 1,
+    marginRight: 8,
+  },
+
+  hospitalName: {
+    color: '#344B5B',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+
+  cityText: {
+    color: '#244C68',
+    fontSize: 11,
+    marginTop: 3,
+    fontWeight: '600',
+  },
+
+  address: {
+    color: '#929BA1',
+    fontSize: 11,
+    marginTop: 4,
+    lineHeight: 16,
+  },
+
+  nearestLabel: {
+    color: '#269B69',
+    fontSize: 9,
+    fontWeight: '700',
+    marginTop: 5,
+    letterSpacing: 0.3,
+  },
+
+  distance: {
+    color: '#244C68',
     fontSize: 12,
     fontWeight: '700',
   },
