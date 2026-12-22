@@ -1,4 +1,3 @@
-
 import React, { useState } from 'react';
 import {
   View,
@@ -6,15 +5,24 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  SafeAreaView,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as ImagePicker from 'expo-image-picker';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+} from 'react-native-safe-area-context';
 
 import useLocationTracking from './hooks/useLocationTracking';
+import useRealtimeEmergency from './hooks/useRealtimeEmergency';
 import EmergencyMapView from './components/EmergencyMapView';
+import AnimatedSosButton from './components/AnimatedSosButton';
+import { SkeletonBox } from './components/SkeletonLoader';
 import { hospitals } from './data/hospitals';
 
 import {
@@ -26,9 +34,7 @@ import {
   deleteNIK,
 } from './services/secureStorage';
 
-import {
-  requestMediaPermission,
-} from './services/permissionService';
+import { requestMediaPermission } from './services/permissionService';
 
 import {
   saveLocalFile,
@@ -36,7 +42,10 @@ import {
   deleteLocalFile,
 } from './services/localFileStorage';
 
-export default function App() {
+function MainApp() {
+  const { width, height } = useWindowDimensions();
+  const isWideLayout = width > height || width >= 768;
+
   const {
     location,
     error,
@@ -44,6 +53,15 @@ export default function App() {
     startTracking,
     stopTracking,
   } = useLocationTracking('normal');
+
+  const {
+    units,
+    connectionMode,
+    sosState,
+    networkStatus,
+    triggerSos,
+    cancelSos,
+  } = useRealtimeEmergency(location);
 
   // State Secure Storage
   const [tokenInput, setTokenInput] = useState('');
@@ -56,7 +74,6 @@ export default function App() {
   const [fileResult, setFileResult] = useState('');
   const [isFileLoading, setIsFileLoading] = useState(false);
 
-  // Mengaktifkan dan menghentikan pelacakan lokasi
   const handleLocationButton = () => {
     if (isTracking) {
       stopTracking();
@@ -65,7 +82,27 @@ export default function App() {
     }
   };
 
-  // Menyimpan token dan NIK ke Secure Storage
+  const handleSosPress = async () => {
+    if (sosState.status !== 'idle') {
+      cancelSos();
+      Alert.alert('SOS Dibatalkan', 'Status darurat telah dihentikan.');
+      return;
+    }
+
+    const result = await triggerSos();
+    if (result.status === 'queued-offline') {
+      Alert.alert(
+        'Mode Offline',
+        'Sinyal SOS disimpan ke antrean lokal dan akan dikirim otomatis saat koneksi kembali.'
+      );
+    } else {
+      Alert.alert(
+        'Sinyal SOS Terkirim',
+        `Unit terdekat (${result.assignedUnitCallSign}) sedang diarahkan ke lokasi Anda.`
+      );
+    }
+  };
+
   const handleSaveSecureData = async () => {
     if (!tokenInput.trim() || !nikInput.trim()) {
       Alert.alert(
@@ -77,14 +114,10 @@ export default function App() {
 
     try {
       setIsSaving(true);
-
       await saveToken(tokenInput.trim());
       await saveNIK(nikInput.trim());
 
-      setStorageResult(
-        'Token dan NIK berhasil disimpan secara aman.'
-      );
-
+      setStorageResult('Token dan NIK berhasil disimpan secara aman.');
       Alert.alert(
         'Berhasil',
         'Data berhasil disimpan di Secure Storage.'
@@ -92,17 +125,12 @@ export default function App() {
     } catch (err) {
       console.error('Secure Storage Error:', err);
       setStorageResult('Gagal menyimpan data.');
-
-      Alert.alert(
-        'Gagal',
-        'Terjadi kesalahan saat menyimpan data.'
-      );
+      Alert.alert('Gagal', 'Terjadi kesalahan saat menyimpan data.');
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Membaca status token dan NIK
   const handleReadSecureData = async () => {
     try {
       const token = await getToken();
@@ -119,7 +147,6 @@ export default function App() {
     }
   };
 
-  // Menghapus token dan NIK
   const handleDeleteSecureData = async () => {
     try {
       await deleteToken();
@@ -129,25 +156,19 @@ export default function App() {
       setNikInput('');
       setStorageResult('Token dan NIK berhasil dihapus.');
 
-      Alert.alert(
-        'Berhasil',
-        'Data Secure Storage telah dihapus.'
-      );
+      Alert.alert('Berhasil', 'Data Secure Storage telah dihapus.');
     } catch (err) {
       console.error('Delete Secure Storage Error:', err);
       setStorageResult('Gagal menghapus data.');
     }
   };
 
-  // Memilih foto dari galeri dan menyimpannya ke documentDirectory
   const handlePickAndSaveFile = async () => {
     try {
       setIsFileLoading(true);
       setFileResult('');
 
-      // Meminta izin galeri saat tombol digunakan
       const hasPermission = await requestMediaPermission();
-
       if (!hasPermission) {
         return;
       }
@@ -164,21 +185,15 @@ export default function App() {
       }
 
       const selectedPhoto = result.assets[0];
-
       const extension =
         selectedPhoto.uri.split('.').pop()?.split('?')[0] || 'jpg';
-
       const fileName = `foto-darurat-${Date.now()}.${extension}`;
 
-      // Menyalin foto ke folder privat aplikasi
       await saveLocalFile(selectedPhoto.uri, fileName);
-
-      // Memperbarui daftar file
       const files = await getLocalFiles();
       setLocalFiles(files);
 
       setFileResult(`Berhasil menyimpan ${fileName}`);
-
       Alert.alert(
         'Berhasil',
         'Foto berhasil disimpan ke penyimpanan lokal aplikasi.'
@@ -186,21 +201,15 @@ export default function App() {
     } catch (err) {
       console.error('File System Error:', err);
       setFileResult('Gagal menyimpan foto.');
-
-      Alert.alert(
-        'Gagal',
-        'Terjadi kesalahan saat menyimpan foto.'
-      );
+      Alert.alert('Gagal', 'Terjadi kesalahan saat menyimpan foto.');
     } finally {
       setIsFileLoading(false);
     }
   };
 
-  // Membaca daftar file dalam documentDirectory
   const handleReadLocalFiles = async () => {
     try {
       setIsFileLoading(true);
-
       const files = await getLocalFiles();
       setLocalFiles(files);
 
@@ -217,330 +226,386 @@ export default function App() {
     }
   };
 
-  // Menghapus satu file dari documentDirectory
   const handleDeleteLocalFile = async (fileName: string) => {
     try {
       await deleteLocalFile(fileName);
-
       const files = await getLocalFiles();
       setLocalFiles(files);
 
       setFileResult(`File ${fileName} berhasil dihapus.`);
-
-      Alert.alert(
-        'Berhasil',
-        'File berhasil dihapus.'
-      );
+      Alert.alert('Berhasil', 'File berhasil dihapus.');
     } catch (err) {
       console.error('Delete File Error:', err);
-
-      Alert.alert(
-        'Gagal',
-        'File tidak berhasil dihapus.'
-      );
+      Alert.alert('Gagal', 'File tidak berhasil dihapus.');
     }
   };
 
+  const connectionLabel =
+    connectionMode === 'websocket'
+      ? 'WebSocket Aktif'
+      : connectionMode === 'offline-fallback'
+      ? 'Offline Fallback'
+      : 'Live Stream';
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+      <KeyboardAvoidingView
+        style={styles.flexOne}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* HEADER */}
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.brand}>SMART HEALTH</Text>
-            <Text style={styles.headerSubtitle}>
-              Emergency Response System
-            </Text>
-          </View>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.scrollContent,
+            isWideLayout && styles.scrollContentWide,
+          ]}
+        >
+          {/* HEADER */}
+          <View style={styles.header}>
+            <View>
+              <Text style={styles.brand}>SMART HEALTH</Text>
+              <Text style={styles.headerSubtitle}>
+                Emergency Response System
+              </Text>
+            </View>
 
-          <View style={styles.profile}>
-            <Text style={styles.profileText}>SH</Text>
-          </View>
-        </View>
-
-        {/* GREETING */}
-        <View style={styles.greetingSection}>
-          <Text style={styles.greeting}>Selamat datang</Text>
-          <Text style={styles.greetingDescription}>
-            Pastikan lokasi aktif untuk mendapatkan informasi
-            fasilitas kesehatan di sekitar Anda.
-          </Text>
-        </View>
-
-        {/* LOCATION */}
-        <View style={styles.locationSection}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Lokasi saya</Text>
-
-            <View style={styles.statusContainer}>
+            <View style={styles.headerRight}>
               <View
                 style={[
-                  styles.statusDot,
-                  isTracking && styles.statusActive,
+                  styles.realtimeBadge,
+                  networkStatus.isOffline && styles.realtimeBadgeOffline,
                 ]}
-              />
-              <Text style={styles.statusText}>
-                {isTracking ? 'GPS aktif' : 'GPS nonaktif'}
-              </Text>
-            </View>
-          </View>
-
-          {location ? (
-            <View style={styles.coordinateContainer}>
-              <Text style={styles.coordinateText}>
-                {location.coords.latitude.toFixed(6)},{' '}
-                {location.coords.longitude.toFixed(6)}
-              </Text>
-            </View>
-          ) : (
-            <Text style={styles.mutedText}>
-              Lokasi belum terdeteksi
-            </Text>
-          )}
-
-          <TouchableOpacity
-            style={styles.locationButton}
-            onPress={handleLocationButton}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.locationButtonText}>
-              {isTracking
-                ? 'Hentikan pelacakan'
-                : 'Aktifkan lokasi'}
-            </Text>
-          </TouchableOpacity>
-
-          {error ? (
-            <Text style={styles.errorText}>{error}</Text>
-          ) : null}
-        </View>
-
-        {/* EMERGENCY */}
-        <View style={styles.emergencySection}>
-          <Text style={styles.sectionTitle}>
-            Bantuan darurat
-          </Text>
-
-          <Text style={styles.emergencyDescription}>
-            Jika mengalami kondisi darurat, hubungi layanan
-            bantuan medis atau nomor darurat setempat.
-          </Text>
-
-          <View style={styles.sosButton}>
-            <Text style={styles.sosTitle}>SOS</Text>
-            <Text style={styles.sosSubtitle}>
-              FITUR DALAM PENGEMBANGAN
-            </Text>
-          </View>
-
-          <Text style={styles.sosNote}>
-            Tombol SOS belum mengirim permintaan bantuan.
-          </Text>
-        </View>
-
-        {/* SECURE STORAGE */}
-        <View style={styles.storageSection}>
-          <Text style={styles.sectionTitle}>
-            Secure Storage
-          </Text>
-
-          <Text style={styles.storageDescription}>
-            Pengujian penyimpanan data sensitif secara lokal
-            menggunakan Expo SecureStore.
-          </Text>
-
-          <Text style={styles.inputLabel}>
-            Token pengujian
-          </Text>
-
-          <TextInput
-            style={styles.storageInput}
-            value={tokenInput}
-            onChangeText={setTokenInput}
-            placeholder="Masukkan token contoh"
-            autoCapitalize="none"
-            secureTextEntry
-          />
-
-          <Text style={styles.inputLabel}>
-            NIK pengujian
-          </Text>
-
-          <TextInput
-            style={styles.storageInput}
-            value={nikInput}
-            onChangeText={setNikInput}
-            placeholder="Masukkan NIK contoh"
-            keyboardType="numeric"
-            secureTextEntry
-          />
-
-          <TouchableOpacity
-            style={[
-              styles.storageButton,
-              isSaving && styles.disabledButton,
-            ]}
-            onPress={handleSaveSecureData}
-            disabled={isSaving}
-          >
-            <Text style={styles.storageButtonText}>
-              {isSaving ? 'Menyimpan...' : 'Simpan Data'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.storageSecondaryButton}
-            onPress={handleReadSecureData}
-          >
-            <Text style={styles.storageSecondaryText}>
-              Baca Data
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.storageDeleteButton}
-            onPress={handleDeleteSecureData}
-          >
-            <Text style={styles.storageDeleteText}>
-              Hapus Data
-            </Text>
-          </TouchableOpacity>
-
-          {storageResult ? (
-            <Text style={styles.storageResult}>
-              {storageResult}
-            </Text>
-          ) : null}
-        </View>
-
-        {/* FILE SYSTEM */}
-        <View style={styles.storageSection}>
-          <Text style={styles.sectionTitle}>
-            Local File Storage
-          </Text>
-
-          <Text style={styles.storageDescription}>
-            Pengujian penyimpanan foto ke folder privat aplikasi
-            menggunakan Expo FileSystem.
-          </Text>
-
-          <TouchableOpacity
-            style={[
-              styles.storageButton,
-              isFileLoading && styles.disabledButton,
-            ]}
-            onPress={handlePickAndSaveFile}
-            disabled={isFileLoading}
-          >
-            <Text style={styles.storageButtonText}>
-              {isFileLoading
-                ? 'Memproses...'
-                : 'Pilih Foto dan Simpan'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.storageSecondaryButton}
-            onPress={handleReadLocalFiles}
-            disabled={isFileLoading}
-          >
-            <Text style={styles.storageSecondaryText}>
-              Lihat File Tersimpan
-            </Text>
-          </TouchableOpacity>
-
-          {fileResult ? (
-            <Text style={styles.storageResult}>
-              {fileResult}
-            </Text>
-          ) : null}
-
-          <Text style={[styles.inputLabel, { marginTop: 15 }]}>
-            Daftar File
-          </Text>
-
-          {localFiles.length === 0 ? (
-            <Text style={styles.mutedText}>
-              Belum ada file tersimpan.
-            </Text>
-          ) : (
-            localFiles.map((fileName) => (
-              <View key={fileName} style={styles.fileItem}>
-                <Text style={styles.fileName}>
-                  {fileName}
+              >
+                <View
+                  style={[
+                    styles.realtimeDot,
+                    networkStatus.isOffline && styles.realtimeDotOffline,
+                  ]}
+                />
+                <Text style={styles.realtimeBadgeText}>
+                  {connectionLabel}
                 </Text>
-
-                <TouchableOpacity
-                  style={styles.fileDeleteButton}
-                  onPress={() => handleDeleteLocalFile(fileName)}
-                >
-                  <Text style={styles.fileDeleteText}>
-                    Hapus
-                  </Text>
-                </TouchableOpacity>
               </View>
-            ))
-          )}
-        </View>
 
-        {/* HOSPITAL MAP */}
-        <View style={styles.mapSection}>
-          <View style={styles.sectionHeader}>
-            <View>
-              <Text style={styles.sectionTitle}>
-                Fasilitas kesehatan
+              <View style={styles.profile}>
+                <Text style={styles.profileText}>SH</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* OFFLINE FALLBACK BANNER */}
+          {networkStatus.isOffline ? (
+            <View style={styles.offlineBanner}>
+              <Text style={styles.offlineBannerTitle}>
+                Koneksi Internet Terputus ({networkStatus.connectionType})
               </Text>
-              <Text style={styles.mutedText}>
-                Data Pasuruan, Malang, dan Surabaya
+              <Text style={styles.offlineBannerText}>
+                Menampilkan data fasilitas kesehatan & dokumen lokal
+                tersimpan.
+                {sosState.pendingQueueCount > 0
+                  ? ` ${sosState.pendingQueueCount} sinyal SOS menunggu sinkronisasi.`
+                  : ''}
               </Text>
             </View>
+          ) : null}
 
-            <Text style={styles.totalHospitals}>
-              {hospitals.length} data
+          {/* GREETING */}
+          <View style={styles.greetingSection}>
+            <Text style={styles.greeting}>Selamat datang</Text>
+            <Text style={styles.greetingDescription}>
+              Pastikan lokasi aktif untuk memantau unit ambulans real-time
+              dan informasi fasilitas kesehatan di sekitar Anda.
             </Text>
           </View>
 
-          <View style={styles.mapContainer}>
-            <EmergencyMapView
-              location={location}
-              hospitals={hospitals}
-            />
+          {/* TOP GRID: LOCATION + SOS (SIDE-BY-SIDE IN LANDSCAPE/TABLET) */}
+          <View style={isWideLayout ? styles.wideGrid : undefined}>
+            {/* LOCATION */}
+            <View
+              style={[
+                styles.locationSection,
+                isWideLayout && styles.wideCard,
+              ]}
+            >
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>Lokasi saya</Text>
+
+                <View style={styles.statusContainer}>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      isTracking && styles.statusActive,
+                    ]}
+                  />
+                  <Text style={styles.statusText}>
+                    {isTracking ? 'GPS aktif' : 'GPS nonaktif'}
+                  </Text>
+                </View>
+              </View>
+
+              {location ? (
+                <View style={styles.coordinateContainer}>
+                  <Text style={styles.coordinateText}>
+                    {location.coords.latitude.toFixed(6)},{' '}
+                    {location.coords.longitude.toFixed(6)}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={styles.mutedText}>
+                  Lokasi belum terdeteksi
+                </Text>
+              )}
+
+              <TouchableOpacity
+                style={styles.locationButton}
+                onPress={handleLocationButton}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.locationButtonText}>
+                  {isTracking ? 'Hentikan pelacakan' : 'Aktifkan lokasi'}
+                </Text>
+              </TouchableOpacity>
+
+              {error ? <Text style={styles.errorText}>{error}</Text> : null}
+            </View>
+
+            {/* EMERGENCY SOS */}
+            <View
+              style={[
+                styles.emergencySection,
+                isWideLayout && styles.wideCard,
+              ]}
+            >
+              <Text style={styles.sectionTitle}>Bantuan darurat</Text>
+              <Text style={styles.emergencyDescription}>
+                Tekan tombol SOS untuk mengirim sinyal darurat real-time ke
+                relawan dan unit ambulans terdekat.
+              </Text>
+
+              <AnimatedSosButton
+                status={sosState.status}
+                onPress={handleSosPress}
+              />
+
+              {sosState.assignedUnitCallSign ? (
+                <Text style={styles.sosActiveNote}>
+                  Unit terhubung: {sosState.assignedUnitCallSign}
+                </Text>
+              ) : (
+                <Text style={styles.sosNote}>
+                  {units.length} unit responder aktif terpantau di sekitar
+                  Anda.
+                </Text>
+              )}
+            </View>
           </View>
-        </View>
 
-        {/* FOOTER */}
-        <View style={styles.footer}>
-          <Text style={styles.footerTitle}>
-            Smart Health
-          </Text>
+          {/* STORAGE GRID: SECURE STORAGE + FILE SYSTEM */}
+          <View style={isWideLayout ? styles.wideGrid : undefined}>
+            {/* SECURE STORAGE */}
+            <View
+              style={[
+                styles.storageSection,
+                isWideLayout && styles.wideCard,
+              ]}
+            >
+              <Text style={styles.sectionTitle}>Secure Storage</Text>
+              <Text style={styles.storageDescription}>
+                Penyimpanan data sensitif secara terenkripsi menggunakan
+                Expo SecureStore.
+              </Text>
 
-          <Text style={styles.footerText}>
-            Sistem informasi lokasi fasilitas kesehatan untuk
-            mendukung respons keadaan darurat medis.
-          </Text>
+              <Text style={styles.inputLabel}>Token pengujian</Text>
+              <TextInput
+                style={styles.storageInput}
+                value={tokenInput}
+                onChangeText={setTokenInput}
+                placeholder="Masukkan token contoh"
+                autoCapitalize="none"
+                secureTextEntry
+              />
 
-          <Text style={styles.footerDisclaimer}>
-            Jarak yang ditampilkan merupakan jarak garis lurus,
-            bukan estimasi waktu perjalanan.
-          </Text>
-        </View>
-      </ScrollView>
+              <Text style={styles.inputLabel}>NIK pengujian</Text>
+              <TextInput
+                style={styles.storageInput}
+                value={nikInput}
+                onChangeText={setNikInput}
+                placeholder="Masukkan NIK contoh"
+                keyboardType="numeric"
+                secureTextEntry
+              />
+
+              <TouchableOpacity
+                style={[
+                  styles.storageButton,
+                  isSaving && styles.disabledButton,
+                ]}
+                onPress={handleSaveSecureData}
+                disabled={isSaving}
+              >
+                <Text style={styles.storageButtonText}>
+                  {isSaving ? 'Menyimpan...' : 'Simpan Data'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.storageSecondaryButton}
+                onPress={handleReadSecureData}
+              >
+                <Text style={styles.storageSecondaryText}>Baca Data</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.storageDeleteButton}
+                onPress={handleDeleteSecureData}
+              >
+                <Text style={styles.storageDeleteText}>Hapus Data</Text>
+              </TouchableOpacity>
+
+              {storageResult ? (
+                <Text style={styles.storageResult}>{storageResult}</Text>
+              ) : null}
+            </View>
+
+            {/* FILE SYSTEM */}
+            <View
+              style={[
+                styles.storageSection,
+                isWideLayout && styles.wideCard,
+              ]}
+            >
+              <Text style={styles.sectionTitle}>Local File Storage</Text>
+              <Text style={styles.storageDescription}>
+                Penyimpanan foto ke folder privat aplikasi menggunakan
+                Scoped Storage (Expo FileSystem).
+              </Text>
+
+              <TouchableOpacity
+                style={[
+                  styles.storageButton,
+                  isFileLoading && styles.disabledButton,
+                ]}
+                onPress={handlePickAndSaveFile}
+                disabled={isFileLoading}
+              >
+                <Text style={styles.storageButtonText}>
+                  {isFileLoading ? 'Memproses...' : 'Pilih Foto dan Simpan'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.storageSecondaryButton}
+                onPress={handleReadLocalFiles}
+                disabled={isFileLoading}
+              >
+                <Text style={styles.storageSecondaryText}>
+                  Lihat File Tersimpan
+                </Text>
+              </TouchableOpacity>
+
+              {fileResult ? (
+                <Text style={styles.storageResult}>{fileResult}</Text>
+              ) : null}
+
+              <Text style={[styles.inputLabel, { marginTop: 15 }]}>
+                Daftar File
+              </Text>
+
+              {isFileLoading ? (
+                <View style={styles.fileSkeletonGroup}>
+                  <SkeletonBox height={36} borderRadius={7} />
+                  <SkeletonBox height={36} borderRadius={7} />
+                </View>
+              ) : localFiles.length === 0 ? (
+                <Text style={styles.mutedText}>
+                  Belum ada file tersimpan.
+                </Text>
+              ) : (
+                localFiles.map((fileName) => (
+                  <View key={fileName} style={styles.fileItem}>
+                    <Text style={styles.fileName}>{fileName}</Text>
+
+                    <TouchableOpacity
+                      style={styles.fileDeleteButton}
+                      onPress={() => handleDeleteLocalFile(fileName)}
+                    >
+                      <Text style={styles.fileDeleteText}>Hapus</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))
+              )}
+            </View>
+          </View>
+
+          {/* HOSPITAL MAP & REAL-TIME UNITS */}
+          <View style={styles.mapSection}>
+            <View style={styles.sectionHeader}>
+              <View>
+                <Text style={styles.sectionTitle}>
+                  Fasilitas kesehatan & Responder
+                </Text>
+                <Text style={styles.mutedText}>
+                  Pasuruan, Malang, Surabaya • {units.length} unit aktif
+                </Text>
+              </View>
+
+              <Text style={styles.totalHospitals}>
+                {hospitals.length} data
+              </Text>
+            </View>
+
+            <View style={styles.mapContainer}>
+              <EmergencyMapView
+                location={location}
+                hospitals={hospitals}
+                responderUnits={units}
+                isOffline={networkStatus.isOffline}
+              />
+            </View>
+          </View>
+
+          {/* FOOTER */}
+          <View style={styles.footer}>
+            <Text style={styles.footerTitle}>Smart Health</Text>
+            <Text style={styles.footerText}>
+              Sistem informasi lokasi fasilitas kesehatan dan responder
+              real-time untuk mendukung respons keadaan darurat medis.
+            </Text>
+            <Text style={styles.footerDisclaimer}>
+              Jarak yang ditampilkan merupakan jarak garis lurus, bukan
+              estimasi waktu perjalanan.
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <MainApp />
+    </SafeAreaProvider>
+  );
+}
+
 const styles = StyleSheet.create({
+  flexOne: {
+    flex: 1,
+  },
   container: {
     flex: 1,
     backgroundColor: '#FFFFFF',
   },
   scrollContent: {
-    paddingBottom: 28,
+    paddingBottom: 32,
+  },
+  scrollContentWide: {
+    paddingHorizontal: 12,
   },
   header: {
     flexDirection: 'row',
@@ -551,6 +616,37 @@ const styles = StyleSheet.create({
     paddingBottom: 18,
     borderBottomWidth: 1,
     borderBottomColor: '#EEEEEE',
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  realtimeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#E9F7F0',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    gap: 6,
+  },
+  realtimeBadgeOffline: {
+    backgroundColor: '#FFF3E0',
+  },
+  realtimeDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#269B69',
+  },
+  realtimeDotOffline: {
+    backgroundColor: '#D9822B',
+  },
+  realtimeBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#263640',
   },
   brand: {
     color: '#183B56',
@@ -576,10 +672,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
   },
+  offlineBanner: {
+    marginHorizontal: 20,
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#FFF8EC',
+    borderWidth: 1,
+    borderColor: '#F5D6A7',
+  },
+  offlineBannerTitle: {
+    color: '#9A540E',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  offlineBannerText: {
+    color: '#7D4B16',
+    fontSize: 11,
+    marginTop: 3,
+    lineHeight: 16,
+  },
   greetingSection: {
     paddingHorizontal: 22,
-    paddingTop: 24,
-    paddingBottom: 20,
+    paddingTop: 20,
+    paddingBottom: 18,
   },
   greeting: {
     color: '#202B33',
@@ -592,12 +708,23 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     marginTop: 7,
   },
+  wideGrid: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingHorizontal: 12,
+    gap: 12,
+    marginBottom: 8,
+  },
+  wideCard: {
+    flex: 1,
+    marginHorizontal: 0,
+  },
   locationSection: {
     marginHorizontal: 20,
     padding: 16,
     backgroundColor: '#F7F9FA',
     borderRadius: 12,
-    marginBottom: 25,
+    marginBottom: 22,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -661,8 +788,10 @@ const styles = StyleSheet.create({
   },
   emergencySection: {
     alignItems: 'center',
+    justifyContent: 'center',
     paddingHorizontal: 22,
-    marginBottom: 30,
+    paddingVertical: 12,
+    marginBottom: 22,
   },
   emergencyDescription: {
     color: '#7B8790',
@@ -670,40 +799,24 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 19,
     marginTop: 7,
-    marginBottom: 18,
-  },
-  sosButton: {
-    width: 142,
-    height: 142,
-    borderRadius: 71,
-    backgroundColor: '#D93636',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 6,
-    borderColor: '#F8DCDC',
-    elevation: 3,
-  },
-  sosTitle: {
-    color: '#FFFFFF',
-    fontSize: 34,
-    fontWeight: '800',
-    letterSpacing: 2,
-  },
-  sosSubtitle: {
-    color: '#FFFFFF',
-    fontSize: 8,
-    fontWeight: '700',
-    marginTop: 3,
+    marginBottom: 14,
   },
   sosNote: {
     color: '#929BA1',
     fontSize: 11,
     textAlign: 'center',
-    marginTop: 12,
+    marginTop: 8,
+  },
+  sosActiveNote: {
+    color: '#1E824C',
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginTop: 8,
   },
   storageSection: {
     marginHorizontal: 20,
-    marginBottom: 25,
+    marginBottom: 22,
     padding: 16,
     backgroundColor: '#F7F9FA',
     borderRadius: 12,
@@ -771,6 +884,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 12,
     lineHeight: 19,
+  },
+  fileSkeletonGroup: {
+    gap: 8,
+    marginTop: 6,
   },
   fileItem: {
     flexDirection: 'row',
