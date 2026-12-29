@@ -275,7 +275,11 @@ class RealtimeEmergencyService {
 
     if (this.isOffline) {
       this.offlineQueue = [...this.offlineQueue, payload];
-      await saveOfflineSosQueue(this.offlineQueue);
+      try {
+        await saveOfflineSosQueue(this.offlineQueue);
+      } catch (err) {
+        console.warn('Gagal menyimpan antrean SOS offline:', err);
+      }
 
       const nextState: SosDispatchState = {
         activeSos: payload,
@@ -315,13 +319,20 @@ class RealtimeEmergencyService {
     if (this.isOffline || this.offlineQueue.length === 0) return;
 
     const queuedItems = [...this.offlineQueue];
-    this.offlineQueue = [];
-    await saveOfflineSosQueue([]);
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      queuedItems.forEach((item) => {
-        this.ws?.send(JSON.stringify({ type: 'SOS_ALERT', payload: item }));
-      });
+    try {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        queuedItems.forEach((item) => {
+          this.ws?.send(JSON.stringify({ type: 'SOS_ALERT', payload: item }));
+        });
+      }
+
+      this.offlineQueue = [];
+      await saveOfflineSosQueue([]);
+    } catch (err) {
+      console.warn('Gagal mengirim antrean SOS offline:', err);
+      this.offlineQueue = queuedItems;
+      return;
     }
 
     const latest = queuedItems[queuedItems.length - 1];

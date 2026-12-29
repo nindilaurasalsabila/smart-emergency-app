@@ -122,8 +122,8 @@ export default function useHospitalSearchPipeline(
 
   // Keep results synced if source hospital list updates
   useEffect(() => {
-    querySubjectRef.current.next(searchQuery);
-  }, [hospitals, searchQuery]);
+    querySubjectRef.current.next(querySubjectRef.current.getValue());
+  }, [hospitals]);
 
   useEffect(() => {
     const querySubject = querySubjectRef.current;

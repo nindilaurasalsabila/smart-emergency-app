@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   useAnimatedStyle,
   useSharedValue,
@@ -17,7 +18,7 @@ interface AnimatedSosButtonProps {
 /**
  * High-performance Reanimated SOS Panic Button with pulse ring and spring press feedback.
  */
-export default function AnimatedSosButton({
+function AnimatedSosButton({
   status,
   onPress,
 }: AnimatedSosButtonProps) {
@@ -45,7 +46,13 @@ export default function AnimatedSosButton({
       -1,
       false
     );
-  }, [isActive, pulseOpacity, pulseScale]);
+
+    return () => {
+      cancelAnimation(pulseScale);
+      cancelAnimation(pulseOpacity);
+      cancelAnimation(scale);
+    };
+  }, [isActive, pulseOpacity, pulseScale, scale]);
 
   const buttonAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -56,13 +63,13 @@ export default function AnimatedSosButton({
     opacity: pulseOpacity.value,
   }));
 
-  const handlePressIn = () => {
+  const handlePressIn = useCallback(() => {
     scale.set(withSpring(0.93, { damping: 14, stiffness: 220 }));
-  };
+  }, [scale]);
 
-  const handlePressOut = () => {
+  const handlePressOut = useCallback(() => {
     scale.set(withSpring(1, { damping: 12, stiffness: 180 }));
-  };
+  }, [scale]);
 
   const bgColor =
     status === 'dispatched'
@@ -116,6 +123,8 @@ export default function AnimatedSosButton({
     </View>
   );
 }
+
+export default memo(AnimatedSosButton);
 
 const styles = StyleSheet.create({
   wrapper: {

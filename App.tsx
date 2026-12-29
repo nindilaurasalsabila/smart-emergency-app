@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -74,15 +74,15 @@ function MainApp() {
   const [fileResult, setFileResult] = useState('');
   const [isFileLoading, setIsFileLoading] = useState(false);
 
-  const handleLocationButton = () => {
+  const handleLocationButton = useCallback(() => {
     if (isTracking) {
       stopTracking();
     } else {
-      startTracking();
+      void startTracking();
     }
-  };
+  }, [isTracking, startTracking, stopTracking]);
 
-  const handleSosPress = async () => {
+  const handleSosPress = useCallback(async () => {
     if (sosState.status !== 'idle') {
       cancelSos();
       Alert.alert('SOS Dibatalkan', 'Status darurat telah dihentikan.');
@@ -101,7 +101,7 @@ function MainApp() {
         `Unit terdekat (${result.assignedUnitCallSign}) sedang diarahkan ke lokasi Anda.`
       );
     }
-  };
+  }, [cancelSos, sosState.status, triggerSos]);
 
   const handleSaveSecureData = async () => {
     if (!tokenInput.trim() || !nikInput.trim()) {

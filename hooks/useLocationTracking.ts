@@ -20,10 +20,13 @@ export default function useLocationTracking(
 
   const subscription =
     useRef<Location.LocationSubscription | null>(null);
+  const isMountedRef = useRef(true);
+  const trackingRequestIdRef = useRef(0);
 
   const distanceInterval = DISTANCE_INTERVALS[mode];
 
   const stopTracking = useCallback(() => {
+    trackingRequestIdRef.current += 1;
     if (subscription.current) {
       subscription.current.remove();
       subscription.current = null;
@@ -32,14 +35,34 @@ export default function useLocationTracking(
   }, []);
 
   const startTracking = useCallback(async () => {
+    const requestId = ++trackingRequestIdRef.current;
+
     try {
       setError(null);
 
+      const servicesEnabled = await Location.hasServicesEnabledAsync();
+      if (!isMountedRef.current || requestId !== trackingRequestIdRef.current) {
+        return;
+      }
+      if (!servicesEnabled) {
+        setError('Layanan GPS perangkat sedang nonaktif.');
+        setIsTracking(false);
+        return;
+      }
+
       const permission =
         await Location.requestForegroundPermissionsAsync();
+      if (!isMountedRef.current || requestId !== trackingRequestIdRef.current) {
+        return;
+      }
 
       if (permission.status !== 'granted') {
-        setError('Izin lokasi tidak diberikan.');
+        setError(
+          permission.canAskAgain === false
+            ? 'Izin lokasi ditolak permanen. Aktifkan melalui pengaturan perangkat.'
+            : 'Izin lokasi tidak diberikan.'
+        );
+        setIsTracking(false);
         return;
       }
 
@@ -47,24 +70,41 @@ export default function useLocationTracking(
         await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.Balanced,
         });
+      if (!isMountedRef.current || requestId !== trackingRequestIdRef.current) {
+        return;
+      }
 
       setLocation(currentLocation);
 
       if (subscription.current) {
         subscription.current.remove();
+        subscription.current = null;
       }
 
-      subscription.current = await Location.watchPositionAsync(
+      const nextSubscription = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.Balanced,
           distanceInterval,
           timeInterval: 3000,
         },
-        (newLocation) => setLocation(newLocation)
+        (newLocation) => {
+          if (isMountedRef.current) {
+            setLocation(newLocation);
+          }
+        }
       );
 
+      if (!isMountedRef.current || requestId !== trackingRequestIdRef.current) {
+        nextSubscription.remove();
+        return;
+      }
+
+      subscription.current = nextSubscription;
       setIsTracking(true);
     } catch (err) {
+      if (!isMountedRef.current || requestId !== trackingRequestIdRef.current) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -75,7 +115,10 @@ export default function useLocationTracking(
   }, [distanceInterval]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      trackingRequestIdRef.current += 1;
       subscription.current?.remove();
       subscription.current = null;
     };

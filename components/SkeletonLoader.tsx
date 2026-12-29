@@ -1,6 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { memo, useEffect } from 'react';
 import { StyleSheet, View, ViewStyle } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   useAnimatedStyle,
   useSharedValue,
@@ -18,7 +19,7 @@ interface SkeletonBoxProps {
 /**
  * 60fps Reanimated shimmer-pulse skeleton placeholder.
  */
-export function SkeletonBox({
+export const SkeletonBox = memo(function SkeletonBox({
   width = '100%',
   height,
   borderRadius = 8,
@@ -35,6 +36,10 @@ export function SkeletonBox({
       -1,
       true
     );
+
+    return () => {
+      cancelAnimation(opacity);
+    };
   }, [opacity]);
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -51,9 +56,13 @@ export function SkeletonBox({
       ]}
     />
   );
-}
+});
 
-export function HospitalListSkeleton({ count = 4 }: { count?: number }) {
+export const HospitalListSkeleton = memo(function HospitalListSkeleton({
+  count = 4,
+}: {
+  count?: number;
+}) {
   return (
     <View style={styles.listContainer}>
       {Array.from({ length: count }).map((_, index) => (
@@ -79,15 +88,19 @@ export function HospitalListSkeleton({ count = 4 }: { count?: number }) {
       ))}
     </View>
   );
-}
+});
 
-export function MapSkeleton({ height = 300 }: { height?: number }) {
+export const MapSkeleton = memo(function MapSkeleton({
+  height = 300,
+}: {
+  height?: number;
+}) {
   return (
     <View style={styles.mapContainer}>
       <SkeletonBox width="100%" height={height} borderRadius={10} />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   box: {

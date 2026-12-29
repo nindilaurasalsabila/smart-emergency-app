@@ -1,4 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   View,
   Text,
@@ -44,7 +51,39 @@ interface EmergencyMapViewProps {
   loading?: boolean;
 }
 
-export default function EmergencyMapView({
+interface HospitalRowProps {
+  item: HospitalWithDistance;
+  index: number;
+}
+
+const HospitalRow = memo(function HospitalRow({
+  item,
+  index,
+}: HospitalRowProps) {
+  return (
+    <View style={styles.hospitalRow}>
+      <View style={styles.numberContainer}>
+        <Text style={styles.numberText}>{index + 1}</Text>
+      </View>
+
+      <View style={styles.hospitalInfo}>
+        <Text style={styles.hospitalName}>{item.name}</Text>
+        <Text style={styles.cityText}>{item.city}</Text>
+        <Text style={styles.address}>{item.address}</Text>
+
+        {index === 0 ? (
+          <Text style={styles.nearestLabel}>
+            TERDEKAT BERDASARKAN JARAK GARIS LURUS
+          </Text>
+        ) : null}
+      </View>
+
+      <Text style={styles.distance}>{formatDistance(item.distance)}</Text>
+    </View>
+  );
+});
+
+function EmergencyMapView({
   location,
   hospitals,
   responderUnits = [],
@@ -80,6 +119,7 @@ export default function EmergencyMapView({
   // Geocode hospital addresses with Scoped Storage cache & graceful offline fallback
   useEffect(() => {
     let cancelled = false;
+    let delayTimer: ReturnType<typeof setTimeout> | null = null;
 
     async function findHospitalCoordinates() {
       setIsGeocoding(true);
@@ -87,6 +127,8 @@ export default function EmergencyMapView({
       hasFittedMap.current = false;
 
       const cachedItems = await loadHospitalCoordinatesCache();
+      if (cancelled) return;
+
       const cacheMap = new Map(
         cachedItems.map((item) => [item.id, item])
       );
@@ -114,29 +156,37 @@ export default function EmergencyMapView({
         return;
       }
 
-      setLocatedHospitals([]);
-      setFailedHospitals([]);
-      setProcessedCount(0);
-
       const successfulResults: LocatedHospital[] = [];
-      const failures: Hospital[] = [];
+      const uncachedHospitals: Hospital[] = [];
 
-      for (let index = 0; index < hospitals.length; index += 1) {
-        if (cancelled) return;
-
-        const hospital = hospitals[index];
+      hospitals.forEach((hospital) => {
         const cached = cacheMap.get(hospital.id);
-
         if (cached) {
           successfulResults.push({
             ...hospital,
             latitude: cached.latitude,
             longitude: cached.longitude,
           });
-          setProcessedCount(index + 1);
-          setLocatedHospitals([...successfulResults]);
-          continue;
+        } else {
+          uncachedHospitals.push(hospital);
         }
+      });
+
+      setLocatedHospitals([...successfulResults]);
+      setFailedHospitals([]);
+      setProcessedCount(successfulResults.length);
+
+      if (uncachedHospitals.length === 0) {
+        setIsGeocoding(false);
+        return;
+      }
+
+      const failures: Hospital[] = [];
+
+      for (let index = 0; index < uncachedHospitals.length; index += 1) {
+        if (cancelled) return;
+
+        const hospital = uncachedHospitals[index];
 
         try {
           const results = await Location.geocodeAsync(hospital.address);
@@ -169,23 +219,29 @@ export default function EmergencyMapView({
 
         if (cancelled) return;
 
-        setProcessedCount(index + 1);
+        setProcessedCount(
+          hospitals.length - uncachedHospitals.length + index + 1
+        );
         setLocatedHospitals([...successfulResults]);
         setFailedHospitals([...failures]);
 
         await new Promise<void>((resolve) => {
-          setTimeout(resolve, 120);
+          delayTimer = setTimeout(resolve, 120);
         });
       }
 
       if (!cancelled) {
-        await saveHospitalCoordinatesCache(
-          successfulResults.map((item) => ({
-            id: item.id,
-            latitude: item.latitude,
-            longitude: item.longitude,
-          }))
-        );
+        try {
+          await saveHospitalCoordinatesCache(
+            successfulResults.map((item) => ({
+              id: item.id,
+              latitude: item.latitude,
+              longitude: item.longitude,
+            }))
+          );
+        } catch (err) {
+          console.warn('Gagal menyimpan cache koordinat rumah sakit:', err);
+        }
         setIsGeocoding(false);
       }
     }
@@ -194,6 +250,9 @@ export default function EmergencyMapView({
 
     return () => {
       cancelled = true;
+      if (delayTimer) {
+        clearTimeout(delayTimer);
+      }
     };
   }, [hospitals, isOffline]);
 
@@ -268,6 +327,23 @@ export default function EmergencyMapView({
     hasFittedMap.current = true;
   }, [location, locatedHospitals, isGeocoding]);
 
+  const renderHospitalItem = useCallback(
+    ({ item, index }: { item: HospitalWithDistance; index: number }) => (
+      <HospitalRow item={item} index={index} />
+    ),
+    []
+  );
+
+  const initialRegion = useMemo<Region | null>(() => {
+    if (!location) return null;
+    return {
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
+      latitudeDelta: 0.25,
+      longitudeDelta: 0.25,
+    };
+  }, [location]);
+
   if (loading) {
     return (
       <View style={styles.container}>
@@ -277,7 +353,7 @@ export default function EmergencyMapView({
     );
   }
 
-  if (!location) {
+  if (!location || !initialRegion) {
     return (
       <View style={styles.emptyContainer}>
         <Text style={styles.emptyTitle}>Lokasi belum tersedia</Text>
@@ -288,13 +364,6 @@ export default function EmergencyMapView({
       </View>
     );
   }
-
-  const initialRegion: Region = {
-    latitude: location.coords.latitude,
-    longitude: location.coords.longitude,
-    latitudeDelta: 0.25,
-    longitudeDelta: 0.25,
-  };
 
   return (
     <View style={styles.container}>
@@ -457,29 +526,7 @@ export default function EmergencyMapView({
               data={sortedHospitals}
               keyExtractor={(item) => item.id}
               scrollEnabled={false}
-              renderItem={({ item, index }) => (
-                <View style={styles.hospitalRow}>
-                  <View style={styles.numberContainer}>
-                    <Text style={styles.numberText}>{index + 1}</Text>
-                  </View>
-
-                  <View style={styles.hospitalInfo}>
-                    <Text style={styles.hospitalName}>{item.name}</Text>
-                    <Text style={styles.cityText}>{item.city}</Text>
-                    <Text style={styles.address}>{item.address}</Text>
-
-                    {index === 0 ? (
-                      <Text style={styles.nearestLabel}>
-                        TERDEKAT BERDASARKAN JARAK GARIS LURUS
-                      </Text>
-                    ) : null}
-                  </View>
-
-                  <Text style={styles.distance}>
-                    {formatDistance(item.distance)}
-                  </Text>
-                </View>
-              )}
+              renderItem={renderHospitalItem}
             />
           )}
         </View>
@@ -487,6 +534,8 @@ export default function EmergencyMapView({
     </View>
   );
 }
+
+export default memo(EmergencyMapView);
 
 const styles = StyleSheet.create({
   container: {
